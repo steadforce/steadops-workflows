@@ -659,7 +659,11 @@ jobs:
       # pull-request job:
       #   • With an open pull request for the pair's branch, the manifests are
       #     compared against that branch. The pull request is also refreshed when
-      #     its branch no longer builds on the tip of the environment branch.
+      #     the environment branch changed the chart's manifest directory since
+      #     the pull request branched off it. A base that moved elsewhere leaves
+      #     the pull request alone: it changes only that directory, so it still
+      #     merges to exactly what was rendered, and a refresh would cost one
+      #     pull-request job for every open pull request after each merge.
       #   • Without one, they are compared against the environment branch.
       #
       # The comparison is between git tree hashes, computed for the rendered
@@ -702,8 +706,9 @@ jobs:
 
         # One fetch for every environment branch and every open pull request
         # branch. peter-evans/create-pull-request keeps a pull request branch
-        # one commit ahead of its base, so a short history is enough to find
-        # the base tip in it. Should it not be found, the pull request is
+        # one commit ahead of the base it was created on, so the fork point is
+        # found as long as the environment branch has taken fewer merges since
+        # than the fetched depth. Should it not be found, the pull request is
         # refreshed, which is what every run did before the comparison existed.
         refspecs=()
         while IFS= read -r environment; do
@@ -712,7 +717,7 @@ jobs:
         for head in "${!open_prs[@]}"; do
           refspecs+=("+refs/heads/$head:refs/remotes/origin/$head")
         done
-        git fetch --quiet --no-tags --depth=10 origin "${refspecs[@]}"
+        git fetch --quiet --no-tags --depth=200 origin "${refspecs[@]}"
 
         selected=()
         while IFS=$'\t' read -r environment name branch manifest_dir source; do
@@ -721,9 +726,18 @@ jobs:
           if [ "${open_prs[$branch]:-}" = "$base" ]; then
             reference="refs/remotes/origin/$branch"
             if ! git merge-base --is-ancestor "refs/remotes/origin/$base" "$reference"; then
-              echo "$name/$environment: the open pull request does not build on $base, refreshing it."
-              selected+=("$source")
-              continue
+              fork=$(git merge-base "refs/remotes/origin/$base" "$reference" 2> /dev/null || true)
+              if [ -z "$fork" ]; then
+                echo "$name/$environment: the open pull request's fork point on $base is not in the fetched history, refreshing it."
+                selected+=("$source")
+                continue
+              fi
+              if [ "$(git rev-parse --verify --quiet "$fork:$manifest_dir" || true)" != "$(git rev-parse --verify --quiet "refs/remotes/origin/$base:$manifest_dir" || true)" ]; then
+                echo "$name/$environment: $base changed $manifest_dir since the open pull request branched off it, refreshing it."
+                selected+=("$source")
+                continue
+              fi
+              echo "$name/$environment: $base moved, but not in $manifest_dir; the open pull request keeps its base."
             fi
           fi
           rendered=$(tree_of "$OUTPUT_ROOT/$source")
