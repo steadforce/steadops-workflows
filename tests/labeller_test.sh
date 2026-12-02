@@ -119,6 +119,108 @@ echo 'Manual labels that are no array or overlap the eligible ones, a values-upd
 )
 echo 'Eligibility checks the entire source PR as well as its integrated commit delta'
 
+# A root chart update like istio-cni's includes both the old and new vendored archive.
+(
+    mkdir -p "$temporary/archive-chart/charts" "$temporary/package/cni"
+    cd "$temporary/archive-chart"
+    git init --quiet -b main
+    touch helm-config.yaml
+    package() {
+        printf 'apiVersion: v2\nname: cni\nversion: %s\n' "$1" > "$temporary/package/cni/Chart.yaml"
+        helm package "$temporary/package/cni" --destination charts > /dev/null
+    }
+    chart_files() {
+        printf 'apiVersion: v2\nname: istio-cni\nversion: 0.0.0\ndependencies:\n- name: cni\n  version: %s\n  repository: https://example.invalid\n' "$1" > Chart.yaml
+        printf 'dependencies:\n- name: cni\n  version: %s\n  repository: https://example.invalid\n' "$1" > Chart.lock
+    }
+    package 1.30.7
+    chart_files 1.30.7
+    git add . && git -c user.name=test -c user.email=test@example.invalid commit --quiet -m old
+    base="$(git rev-parse HEAD)"
+    rm charts/cni-1.30.7.tgz
+    package 1.30.8
+    chart_files 1.30.8
+    git add -A
+    make_update() {
+        git add -A
+        printf 'update\n' | git -c user.name=test -c user.email=test@example.invalid commit-tree "$(git write-tree)" -p "$base"
+    }
+    update="$(make_update)"
+    pull_files() { git diff --no-renames --name-only "$base" "$update"; }
+    CHARTS_ROOT=. DISCOVERY_DEPTH=1
+    [[ "$(renovate_chart_dir "$candidate" "$update")" == . ]]
+
+    cp charts/cni-1.30.8.tgz "$temporary/good-cni.tgz"
+    printf 'not an archive\n' > charts/cni-1.30.8.tgz
+    update="$(make_update)"
+    if renovate_chart_dir "$candidate" "$update" 2> /dev/null; then exit 1; fi
+
+    printf 'apiVersion: v2\nname: cni\nversion: 1.30.9\n' > "$temporary/package/cni/Chart.yaml"
+    tar -czf charts/cni-1.30.8.tgz -C "$temporary/package" cni/Chart.yaml
+    update="$(make_update)"
+    if renovate_chart_dir "$candidate" "$update" 2> /dev/null; then exit 1; fi
+
+    printf 'apiVersion: v2\nname: cni\nversion: 1.30.8\n' > "$temporary/package/cni/Chart.yaml"
+    tar -czf charts/cni-1.30.8.tgz -C "$temporary/package" cni/Chart.yaml cni/Chart.yaml
+    update="$(make_update)"
+    if renovate_chart_dir "$candidate" "$update" 2> /dev/null; then exit 1; fi
+
+    ln -s Chart.yaml "$temporary/package/cni/link"
+    tar -czf charts/cni-1.30.8.tgz -C "$temporary/package" cni/Chart.yaml cni/link
+    update="$(make_update)"
+    if renovate_chart_dir "$candidate" "$update" 2> /dev/null; then exit 1; fi
+    rm "$temporary/package/cni/link"
+
+    printf 'apiVersion: v2\nname: other\nversion: 1.30.8\n' > "$temporary/package/cni/Chart.yaml"
+    tar -czf charts/cni-1.30.8.tgz -C "$temporary/package" cni/Chart.yaml
+    update="$(make_update)"
+    if renovate_chart_dir "$candidate" "$update" 2> /dev/null; then exit 1; fi
+
+    cp "$temporary/good-cni.tgz" charts/cni-1.30.8.tgz
+    printf '%s\n' '- name: cni' '  version: 1.30.9' '  repository: https://example.invalid' >> Chart.lock
+    update="$(make_update)"
+    if renovate_chart_dir "$candidate" "$update" 2> /dev/null; then exit 1; fi
+
+    chart_files 1.30.8
+    cp "$temporary/good-cni.tgz" charts/unrelated-1.30.8.tgz
+    update="$(make_update)"
+    if renovate_chart_dir "$candidate" "$update" 2> /dev/null; then exit 1; fi
+    rm charts/unrelated-1.30.8.tgz
+    update="$(make_update)"
+    pull_files() { printf '%s\n' Chart.lock charts/cni-1.30.7.tgz charts/cni-1.30.8.tgz; }
+    if renovate_chart_dir "$candidate" "$update" 2> /dev/null; then exit 1; fi
+    pull_files() { printf '%s\n' Chart.yaml Chart.lock charts/cni-1.30.7.tgz charts/cni-1.30.8.tgz templates/extra.yaml; }
+    if renovate_chart_dir "$candidate" "$update" 2> /dev/null; then exit 1; fi
+
+    chart_files 1.30.7
+    update="$(make_update)"
+    pull_files() { git diff --no-renames --name-only "$base" "$update"; }
+    if renovate_chart_dir "$candidate" "$update" 2> /dev/null; then exit 1; fi
+    if dependency_archive "$update" . charts/cni-1.30.7.tgz 2> /dev/null; then exit 1; fi
+    chart_files 1.30.8
+    rm charts/cni-1.30.8.tgz
+    ln -s "$temporary/good-cni.tgz" charts/cni-1.30.8.tgz
+    update="$(make_update)"
+    pull_files() { git diff --no-renames --name-only "$base" "$update"; }
+    if renovate_chart_dir "$candidate" "$update" 2> /dev/null; then exit 1; fi
+
+    git show "$base:charts/cni-1.30.7.tgz" > "$temporary/old-cni.tgz"
+    mkdir -p "$temporary/nested-archive/apps/demo/charts"
+    cd "$temporary/nested-archive"
+    git init --quiet -b main
+    (cd apps/demo && touch helm-config.yaml && chart_files 1.30.7)
+    cp "$temporary/old-cni.tgz" apps/demo/charts/cni-1.30.7.tgz
+    git add . && git -c user.name=test -c user.email=test@example.invalid commit --quiet -m old
+    base="$(git rev-parse HEAD)"
+    (cd apps/demo && chart_files 1.30.8)
+    rm apps/demo/charts/cni-1.30.7.tgz
+    cp "$temporary/good-cni.tgz" apps/demo/charts/cni-1.30.8.tgz
+    update="$(make_update)"
+    CHARTS_ROOT=apps DISCOVERY_DEPTH=2
+    [[ "$(renovate_chart_dir "$candidate" "$update")" == apps/demo ]]
+)
+echo 'Vendored archives match unique changed lock entries and valid chart metadata'
+
 # What a render reads: the chart, its file:// dependencies recursively and its value files, wherever they are.
 cat > infrastructure/demo/Chart.yaml <<'EOF'
 apiVersion: v2

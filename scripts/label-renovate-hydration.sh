@@ -435,9 +435,49 @@ hydrated() {
     printf '%s\n' "$output.canonical"
 }
 
+# An archive must be a regular Git blob for a uniquely locked dependency whose version changed.
+dependency_archive() {
+    local commit="$1" directory="$2" path="$3" ref lock other_lock entry mode type name version other_version archive listing metadata member
+    lock="$(in_chart "$directory" Chart.lock)"
+    for ref in "$commit^1" "$commit"; do
+        git cat-file -e "$ref:$path" 2> /dev/null || continue
+        entry="$(git ls-tree "$ref" -- "$path")" || return 1
+        read -r mode type _ <<< "$entry"
+        [[ "$mode" == 100644 && "$type" == blob ]] || return 1
+        if [[ "$ref" == "$commit" ]]; then other_lock="$commit^1:$lock"; else other_lock="$commit:$lock"; fi
+        metadata="$(git show "$ref:$lock" | yq -o=json -I=0 '.' | jq -er --arg file "${path##*/}" '
+            [.dependencies[]? | select((.name | type) == "string" and (.version | type) == "string")
+             | select((.name + "-" + .version + ".tgz") == $file)]
+            | if length == 1 then .[0] | [.name, .version] | @tsv else error("ambiguous dependency archive") end')" || return 1
+        IFS=$'\t' read -r name version <<< "$metadata"
+        [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$version" =~ ^[A-Za-z0-9][A-Za-z0-9.+_-]*$ ]] || return 1
+        git show "$ref:$lock" | yq -o=json -I=0 '.' | jq -e --arg name "$name" \
+            '[.dependencies[]? | select(.name == $name)] | length == 1' > /dev/null || return 1
+        other_version="$(git show "$other_lock" | yq -o=json -I=0 '.' | jq -er --arg name "$name" '
+            [.dependencies[]? | select(.name == $name) | .version]
+            | if length == 1 and (.[0] | type) == "string" then .[0] else error("ambiguous dependency") end')" || return 1
+        [[ "$version" != "$other_version" ]] || return 1
+        archive="$work/archive-$(cache_key "$ref" "$path").tgz"
+        listing="$archive.list"
+        git show "$ref:$path" > "$archive" || return 1
+        tar --quoting-style=escape -tzf "$archive" > "$listing" || return 1
+        tar --quoting-style=escape -tvzf "$archive" > "$listing.verbose" || return 1
+        awk 'substr($0, 1, 1) != "-" && substr($0, 1, 1) != "d" { exit 1 }' "$listing.verbose" || return 1
+        [[ "$(LC_ALL=C sort "$listing" | uniq -d | wc -l)" -eq 0 ]] || return 1
+        [[ "$(grep -Fxc "$name/Chart.yaml" "$listing")" -eq 1 ]] || return 1
+        while IFS= read -r member; do
+            [[ "$member" == "$name/"* && "$member" != *[[:cntrl:]\\]* ]] || return 1
+            [[ ! "/$member/" =~ /\.\.?/ ]] || return 1
+        done < "$listing"
+        metadata="$(helm show chart "$archive" | yq -o=json -I=0 '.' | jq -ce --arg name "$name" --arg version "$version" '
+            select(.name == $name and (.version | tostring) == $version)')" || return 1
+    done
+    git cat-file -e "$commit^1:$path" 2> /dev/null || git cat-file -e "$commit:$path" 2> /dev/null
+}
+
 # The chart directory an eligible Renovate pull request merged as a commit updates, or the reason on stderr.
 renovate_chart_dir() {
-    local pull="$1" commit="$2" files integrated directory charts manual
+    local pull="$1" commit="$2" files integrated directory charts manual path archives
     if [[ "$(jq -r .user.login <<< "$pull")" != "$RENOVATE_AUTHOR" ]]; then
         echo "it was opened by $(jq -r .user.login <<< "$pull"), not $RENOVATE_AUTHOR" >&2
         return 1
@@ -455,14 +495,15 @@ renovate_chart_dir() {
     integrated="$(pull_files "$(jq -r .number <<< "$pull")" "$commit")" || return 1
     files="$(printf '%s\n%s\n' "$files" "$integrated" | LC_ALL=C sort -u)"
     directory="$(jq -Rsr --argjson values "$VALUES_UPDATES" 'split("\n") | map(select(length > 0))
-        | if length > 0 and all(test(if $values then "(^|/)(Chart\\.(yaml|lock)|values[^/]*\\.ya?ml)$" else "(^|/)Chart\\.(yaml|lock)$" end)) then
-            map(split("/")[0:-1] | if length == 0 then "." else join("/") end) | unique | if length == 1 then .[0] else "" end
+        | if length > 0 and all(test(if $values then "(^|/)(Chart\\.(yaml|lock)|values[^/]*\\.ya?ml)$|(^|/)charts/[A-Za-z0-9][A-Za-z0-9._+-]*\\.tgz$" else "(^|/)Chart\\.(yaml|lock)$|(^|/)charts/[A-Za-z0-9][A-Za-z0-9._+-]*\\.tgz$" end)) then
+            map(split("/") | if .[-2] == "charts" and (.[-1] | endswith(".tgz")) then .[0:-2] else .[0:-1] end
+                | if length == 0 then "." else join("/") end) | unique | if length == 1 then .[0] else "" end
           else "" end' <<< "$files")"
     if [[ -z "$directory" ]]; then
         if [[ "$VALUES_UPDATES" == true ]]; then
-            echo "it changes more than one chart, or files other than its Chart.yaml, Chart.lock and values files" >&2
+            echo "it changes more than one chart, or files other than its Chart.yaml, Chart.lock and values files or matching vendored archives" >&2
         else
-            echo "it changes more than one chart, or files other than its Chart.yaml and Chart.lock" >&2
+            echo "it changes more than one chart, or files other than its Chart.yaml and Chart.lock or matching vendored archives" >&2
         fi
         return 1
     fi
@@ -471,6 +512,20 @@ renovate_chart_dir() {
     if ! grep -qxF -- "$directory" <<< "$charts"; then
         echo "\`$directory\` is not a chart the hydration discovers below \`$CHARTS_ROOT\`" >&2
         return 1
+    fi
+    archives="$(jq -Rr 'select(test("(^|/)charts/[A-Za-z0-9][A-Za-z0-9._+-]*\\.tgz$"))' <<< "$files")" || return 1
+    if [[ -n "$archives" ]]; then
+        if ! grep -qxF -- "$(in_chart "$directory" Chart.yaml)" <<< "$files" ||
+           ! grep -qxF -- "$(in_chart "$directory" Chart.lock)" <<< "$files"; then
+            echo "vendored archives require changes to both Chart.yaml and Chart.lock" >&2
+            return 1
+        fi
+        while IFS= read -r path; do
+            if ! dependency_archive "$commit" "$directory" "$path"; then
+                echo "vendored archive \`$path\` does not match a uniquely locked dependency update" >&2
+                return 1
+            fi
+        done <<< "$archives"
     fi
     printf '%s\n' "$directory"
 }

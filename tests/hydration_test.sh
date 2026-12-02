@@ -783,3 +783,47 @@ open_pull 951 "$pull" dev
 VALUES_UPDATES=true MANUAL_UPDATE_LABELS='["update:manual"]' run_labeller "$c2"
 expect_unlabelled 951
 echo 'values: a manual label keeps an eligible update with a person'
+
+# The render still gates a root chart update that replaces a vendored dependency archive.
+(
+    new_repository vendored
+    CHARTS_ROOT=. DISCOVERY_DEPTH=1 BUNDLE_PATCHES=true LAYOUT=""
+    chart . istio-cni istio-cni
+    printf 'primaryDependency: cni\n' >> helm-config.yaml
+    mkdir -p charts "$fixture/vendor/cni/templates"
+    printf 'apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cni}\ndata: {version: {{ .Chart.Version | quote }}}\n' > "$fixture/vendor/cni/templates/config.yaml"
+    vendor_version() {
+        printf 'apiVersion: v2\nname: cni\nversion: %s\n' "$1" > "$fixture/vendor/cni/Chart.yaml"
+        printf 'apiVersion: v2\nname: istio-cni\nversion: 0.0.0\ndependencies:\n- name: cni\n  version: %s\n  repository: https://example.invalid\n' "$1" > Chart.yaml
+        printf 'dependencies:\n- name: cni\n  version: %s\n  repository: https://example.invalid\n' "$1" > Chart.lock
+        helm package "$fixture/vendor/cni" --destination charts > /dev/null
+    }
+    # The fixture has no chart server; use the checked-in dependency as the build result.
+    build_dependencies() { :; }
+    vendor_version 1.30.7
+    c0="$(commit initial)"
+    environment_branch
+    hydrate environments/dev environments/dev "$c0" dev .
+    rm charts/cni-1.30.7.tgz
+    vendor_version 1.30.8
+    c1="$(commit 'Update cni')"
+    jq --arg sha "$c1" --arg author "$RENOVATE_AUTHOR" \
+        '. + [{number: 97, state: "closed", user: {login: $author}, labels: [{name: "update:patch"}],
+               merged_at: "2026-11-05T00:00:00Z", merge_commit_sha: $sha, base: {ref: "main"}, head: {ref: "renovate/cni"}}]' \
+        "$state/pulls.json" > "$state/pulls.tmp"
+    mv "$state/pulls.tmp" "$state/pulls.json"
+    pull=hydration-pull-request/dev-1.30.x
+    hydrate "$pull" environments/dev "$c1" dev .
+    open_pull 971 "$pull" dev
+    run_labeller "$c1"
+    expect_labelled 971
+    git worktree add --quiet "$fixture/branch" "$pull"
+    printf 'apiVersion: v1\nkind: ConfigMap\nmetadata: {name: extra}\n' > "$fixture/branch/hydrated-manifests/extra.yaml"
+    (cd "$fixture/branch" && commit 'Add extra' > /dev/null)
+    git worktree remove --force "$fixture/branch"
+    open_pull 971 "$pull" dev
+    run_labeller "$c1"
+    expect_unlabelled 971
+    expect_comment 971 'extra.yaml'
+)
+echo 'vendored: a single-chart archive update is labelled only when its render matches'
