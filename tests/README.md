@@ -40,6 +40,17 @@ that proposes it.
   git-ignores the lock file. Its lock is git-ignored so the fixture keeps that
   shape.
 
+### Pull request selection
+
+`tests/select_pull_requests_test.sh` runs the "Select pull requests" step of the
+workflow, taken from it with `yq`, against a scratch environment branch and a
+fake `gh`, since render-only mode never reaches that step. It covers a render
+compared with an open pull request and with the environment branch, and an
+open pull request whose base moved: kept when the move left its manifest
+directory alone, refreshed when it changed that directory, when the branch
+carries a commit of its own, or when its fork point lies beyond the fetch
+depth. `test-helm-hydration.yaml` runs it as the job `select-pull-requests`.
+
 ### Updating the goldens
 
 ```bash
