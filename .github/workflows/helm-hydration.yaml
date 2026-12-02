@@ -663,7 +663,9 @@ jobs:
       #     the pull request branched off it. A base that moved elsewhere leaves
       #     the pull request alone: it changes only that directory, so it still
       #     merges to exactly what was rendered, and a refresh would cost one
-      #     pull-request job for every open pull request after each merge.
+      #     pull-request job for every open pull request after each merge. A
+      #     repository that requires branches to be up to date before merging
+      #     has to update such a pull request itself.
       #   • Without one, they are compared against the environment branch.
       #
       # The comparison is between git tree hashes, computed for the rendered
@@ -706,10 +708,11 @@ jobs:
 
         # One fetch for every environment branch and every open pull request
         # branch. peter-evans/create-pull-request keeps a pull request branch
-        # one commit ahead of the base it was created on, so the fork point is
-        # found as long as the environment branch has taken fewer merges since
-        # than the fetched depth. Should it not be found, the pull request is
-        # refreshed, which is what every run did before the comparison existed.
+        # one commit ahead of the base it was created on, so that commit's
+        # parent is the fork point; it is trusted only when the environment
+        # branch reaches it within the fetched depth, since a truncated history
+        # can only hide an ancestor, never invent one. A branch with commits
+        # of its own, or a fork point out of reach, is refreshed.
         refspecs=()
         while IFS= read -r environment; do
           refspecs+=("+refs/heads/environments/$environment:refs/remotes/origin/environments/$environment")
@@ -726,9 +729,9 @@ jobs:
           if [ "${open_prs[$branch]:-}" = "$base" ]; then
             reference="refs/remotes/origin/$branch"
             if ! git merge-base --is-ancestor "refs/remotes/origin/$base" "$reference"; then
-              fork=$(git merge-base "refs/remotes/origin/$base" "$reference" 2> /dev/null || true)
-              if [ -z "$fork" ]; then
-                echo "$name/$environment: the open pull request's fork point on $base is not in the fetched history, refreshing it."
+              fork=$(git rev-parse --verify --quiet "$reference^" || true)
+              if [ -z "$fork" ] || ! git merge-base --is-ancestor "$fork" "refs/remotes/origin/$base"; then
+                echo "$name/$environment: the open pull request is not one commit on an earlier $base within the fetched history, refreshing it."
                 selected+=("$source")
                 continue
               fi
