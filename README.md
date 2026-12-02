@@ -502,8 +502,9 @@ requests with that label; the labeller itself never merges and never accesses a 
 ### How the Labeller Works
 
 1. Walks back over the last 20 commits of the source branch for merged Renovate pull requests that change only
-   one discovered chart's `Chart.yaml` and `Chart.lock`, with `values-updates` also its `values*.yaml` files, and
-   carry an eligible update label and none of `manual-update-labels`.
+   one discovered chart's `Chart.yaml` and `Chart.lock`, including matching vendored archives of updated
+   dependencies, with `values-updates` also its `values*.yaml` files, and carry an eligible update label and none
+   of `manual-update-labels`.
 2. For the newest such update of each chart, finds the open hydration pull requests of the chart by their branch,
    `hydration-pull-request/<environment>[-<chart>]-<version>`. An older version's pull request is superseded and
    loses the label; a newer one is left alone.

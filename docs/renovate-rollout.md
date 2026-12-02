@@ -32,7 +32,8 @@ Keep the repo's existing Renovate policy. Append these metadata-only rules to it
 ```
 
 Only trusted Renovate-authored PRs changing one chart's `Chart.yaml`/`Chart.lock`
-qualify, and with `values-updates: true` also its `values*.yaml` files, where
+qualify, including matching vendored archives of updated dependencies, and with
+`values-updates: true` also its `values*.yaml` files, where
 Renovate updates the images a chart pins. Missing eligible labels, `update:major`,
 a label from `manual-update-labels` and mixed changes stay manual. Rollout
 eligibility is independent of Renovate's source-PR automerge policy.
@@ -134,8 +135,11 @@ hydration goldens byte for byte.
 - The source is a merged pull request by `renovate-author` with an eligible update
   label, no `update:major` and none of `manual-update-labels`. Both its complete PR
   file list and its integrated commit delta must change only one discovered chart's
-  `Chart.yaml` and `Chart.lock`, and with `values-updates` its `values*.yaml` files;
-  potentially truncated API file lists are rejected. A values file can change
+  `Chart.yaml` and `Chart.lock`, matching vendored archives in its `charts/` directory,
+  and with `values-updates` its `values*.yaml` files; potentially truncated API file
+  lists are rejected. Archive changes require both chart files and must match a unique
+  dependency whose locked version changed, including the archive's chart metadata.
+  Malformed and ambiguous archives are rejected. A values file can change
   anything the chart renders, but the render comparison below still requires the
   pull request to be exactly the update.
 - Complete Git diffs and the actual three-way merge change nothing outside the
