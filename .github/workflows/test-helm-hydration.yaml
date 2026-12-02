@@ -14,7 +14,8 @@
 # annotation post-processing and the manifest layout.
 #
 # It runs the hydration workflow in render-only mode, so no environment branch
-# is created and no pull request is opened.
+# is created and no pull request is opened. The step that selects the pull
+# requests is run on its own by tests/select_pull_requests_test.sh instead.
 #
 # Fixtures
 # --------
@@ -76,6 +77,24 @@ jobs:
       chart-discovery-depth: 2
       create-pull-request: false
       upload-artifact: true
+
+  # ---------------------------------------------------------------------------
+  # Runs the "Select pull requests" step against a scratch environment branch
+  # with open pull requests on old and current bases, which decides the
+  # pull-request jobs a hydration starts. Render-only mode skips that step, so
+  # the calls above never reach it.
+  # ---------------------------------------------------------------------------
+  select-pull-requests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - name: Test the pull request selection
+      run: bash tests/select_pull_requests_test.sh
 
   # ---------------------------------------------------------------------------
   # Downloads the artifact of each call above and compares the whole tree
