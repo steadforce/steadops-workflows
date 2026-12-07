@@ -58,7 +58,7 @@ jobs:
     uses: ./.github/workflows/helm-hydration.yaml
     with:
       # renovate: datasource=github-releases depName=helm packageName=helm/helm
-      helm-version: v4.3.2
+      helm-version: v4.3.3
       charts-root: tests/fixtures/single-chart
       chart-discovery-depth: 1
       create-pull-request: false
@@ -72,7 +72,7 @@ jobs:
     uses: ./.github/workflows/helm-hydration.yaml
     with:
       # renovate: datasource=github-releases depName=helm packageName=helm/helm
-      helm-version: v4.3.2
+      helm-version: v4.3.3
       charts-root: tests/fixtures/monorepo
       chart-discovery-depth: 2
       create-pull-request: false
