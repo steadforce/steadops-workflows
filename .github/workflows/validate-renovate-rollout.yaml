@@ -31,7 +31,7 @@ jobs:
     # The goldens are rendered with this Helm and the runner's yq, like test-helm-hydration.yaml; renovate.json groups the three pins.
     - uses: azure/setup-helm@v5.1.0
       with:
-        version: v4.3.2
+        version: v4.3.3
     - uses: actions/setup-node@v7
       with:
         node-version: '26'
