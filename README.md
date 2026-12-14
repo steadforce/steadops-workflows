@@ -230,7 +230,8 @@ opened, which makes the workflow usable as a validation step on pull requests.
 
 Every hydration commit carries two trailers, `Hydrated-From: <commit>` (the commit it was rendered from) and
 `Chart-Version: <version>` (the exact version, patch included). The next run reads them from the newest commit that
-changed the chart's directory on the environment branch, and compares that with what it rendered:
+changed the chart's directory on the environment branch, from any line of its message, so a squash merge that
+appends `Co-authored-by` after a blank line still counts, and compares that with what it rendered:
 
 | Cause | When | Title |
 |---|---|---|

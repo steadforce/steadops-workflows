@@ -860,12 +860,15 @@ jobs:
         # The deployed render: only the newest commit to the chart's directory
         # counts, since an older one's trailers describe a render that has been
         # replaced since. A merge commit is passed over by the path filter for
-        # the commit it merged, which carries the trailers.
+        # the commit it merged, which carries the trailers. They are read from
+        # any line of the message: a squash merge appends Co-authored-by after
+        # a blank line, which leaves them out of what git counts as trailers.
         deployed_sha="" deployed_version=""
         last=$(git log -1 --format=%H HEAD -- "$MANIFEST_DIR")
         if [ -n "$last" ]; then
-          deployed_sha=$(git log -1 --format='%(trailers:key=Hydrated-From,valueonly,separator=)' "$last")
-          deployed_version=$(git log -1 --format='%(trailers:key=Chart-Version,valueonly,separator=)' "$last")
+          last_message=$(git log -1 --format=%B "$last")
+          deployed_sha=$(sed -n 's/^Hydrated-From: *//p' <<< "$last_message" | tail -1 | tr -d '[:space:]')
+          deployed_version=$(sed -n 's/^Chart-Version: *//p' <<< "$last_message" | tail -1 | tr -d '[:space:]')
         fi
 
         # The rendered commit with its history, again without file contents. A

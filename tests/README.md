@@ -51,6 +51,14 @@ directory alone, and then still compared with the render, refreshed when it chan
 carries a commit of its own, or when its fork point lies beyond the fetch
 depth. `test-helm-hydration.yaml` runs it as the job `select-pull-requests`.
 
+### Pull request description
+
+`tests/describe_change_test.sh` runs the "Describe the change" step the same
+way, against environment branches whose last hydration commit was merged as
+is, squashed (GitHub then appends `Co-authored-by` after a blank line, which
+takes `Hydrated-From` out of git's trailers) and written without trailers. The
+job `select-pull-requests` runs it as well.
+
 ### Updating the goldens
 
 ```bash

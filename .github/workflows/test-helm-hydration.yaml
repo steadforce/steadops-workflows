@@ -81,8 +81,9 @@ jobs:
   # ---------------------------------------------------------------------------
   # Runs the "Select pull requests" step against a scratch environment branch
   # with open pull requests on old and current bases, which decides the
-  # pull-request jobs a hydration starts. Render-only mode skips that step, so
-  # the calls above never reach it.
+  # pull-request jobs a hydration starts, and the "Describe the change" step
+  # against hydration commits merged with and without a squash. Render-only
+  # mode skips both steps, so the calls above never reach them.
   # ---------------------------------------------------------------------------
   select-pull-requests:
     runs-on: ubuntu-latest
@@ -95,6 +96,8 @@ jobs:
         persist-credentials: false
     - name: Test the pull request selection
       run: bash tests/select_pull_requests_test.sh
+    - name: Test the pull request description
+      run: bash tests/describe_change_test.sh
 
   # ---------------------------------------------------------------------------
   # Downloads the artifact of each call above and compares the whole tree
