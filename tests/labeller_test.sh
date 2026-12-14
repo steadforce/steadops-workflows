@@ -440,6 +440,19 @@ echo 'Canonical comparison includes JSON, attributes and unsupported file extens
 )
 echo 'Render and hydrated caches distinguish paths; export-ignore cannot hide committed files'
 
+# A squash merge of a hydration pull request puts Co-authored-by after a blank line, which takes Hydrated-From out of git's trailers.
+mkdir -p "$temporary/trailers" && cd "$temporary/trailers"
+git init --quiet -b main
+source_sha=0123456789abcdef0123456789abcdef01234567
+for message in "Hydrate demo 1.0.0 for dev"$'\n\n'"Hydrated-From: $source_sha"$'\n'"Chart-Version: 1.0.0" \
+    "Hydrate demo 1.0.0 for dev (#7)"$'\n\n'"Hydrated-From: $source_sha"$'\n'"Chart-Version: 1.0.0"$'\n\n'"Co-authored-by: bot <bot@example.invalid>"; do
+    git -c user.name=test -c user.email=test@example.invalid commit --quiet --allow-empty -m "$message"
+    [[ "$(hydrated_from HEAD)" == "$source_sha" ]]
+done
+git -c user.name=test -c user.email=test@example.invalid commit --quiet --allow-empty -m 'Hydrate demo'$'\n\n''Hydrated-From: not-a-sha'
+[[ -z "$(hydrated_from HEAD)" ]]
+echo 'The rendered commit is read from Hydrated-From, also after a squash merge, and nothing else'
+
 # The labeller renders byte for byte what helm-hydration.yaml hydrates, checked against the goldens of test-helm-hydration.yaml.
 cd "$temporary"
 mkdir -p golden-check/tests

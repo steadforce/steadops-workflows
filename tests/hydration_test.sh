@@ -108,15 +108,15 @@ hydrate() {
     [[ -d "$tree" ]] || git worktree add --quiet --detach "$tree" "$source"
     (cd "$tree" && render_tree "$chart_dir" "$environment" "$output")
     git worktree add --quiet -B "$branch" "$fixture/branch" "$from"
-    (cd "$fixture/branch" && rm -rf "$directory" && mkdir -p "$directory" && mv "$output"/* "$directory/" && commit "Hydrate $chart_dir at ${source:0:7}" > /dev/null)
+    (cd "$fixture/branch" && rm -rf "$directory" && mkdir -p "$directory" && mv "$output"/* "$directory/" && commit "Hydrate $chart_dir at ${source:0:7}"$'\n\n'"Hydrated-From: $source" > /dev/null)
     git worktree remove --force "$fixture/branch"
 }
-# Opens or updates a hydration pull request whose head is a branch.
+# Opens or updates a hydration pull request whose head is a branch; like GitHub, base.sha only follows the environment branch when the head moves.
 open_pull() {
     local number="$1" branch="$2" environment="$3"
     git update-ref "refs/pull/$number/head" "$branch"
     if jq -e --argjson n "$number" 'any(.[]; .number == $n)' "$state/pulls.json" > /dev/null; then
-        update_pull "$number" --arg head "$(git rev-parse "$branch")" --arg base "$(git rev-parse "environments/$environment")" '.head.sha = $head | .base.sha = $base'
+        update_pull "$number" --arg head "$(git rev-parse "$branch")" --arg base "$(git rev-parse "environments/$environment")" 'if .head.sha != $head then .head.sha = $head | .base.sha = $base else . end'
     else
         jq --argjson n "$number" --arg ref "$branch" --arg head "$(git rev-parse "$branch")" --arg environment "$environment" \
             --arg base "$(git rev-parse "environments/$environment")" --arg repo "$GITHUB_REPOSITORY" \
@@ -132,6 +132,7 @@ run_labeller() (
 )
 expect_labelled() { [[ " $(labels_of "$1") " == *" $LABEL "* ]] || { echo "#$1 is not labelled" >&2; cat "$fixture/log" >&2; return 1; }; }
 expect_unlabelled() { [[ " $(labels_of "$1") " != *" $LABEL "* ]] || { echo "#$1 is labelled" >&2; cat "$fixture/log" >&2; return 1; }; }
+expect_log() { grep -qF -- "$1" "$fixture/log" || { echo "the log lacks '$1':" >&2; cat "$fixture/log" >&2; return 1; }; }
 expect_comment() { [[ "$(comment_of "$1")" == *"$2"* ]] || { echo "#$1 comment lacks '$2':" >&2; comment_of "$1" >&2; cat "$fixture/log" >&2; return 1; }; }
 
 new_repository() {
@@ -255,13 +256,15 @@ run_labeller "$c7"
 expect_labelled 101
 echo 'monorepo: export-ignore cannot hide an extra resource from verification'
 
-# Another chart merged into the environment branch moves the base; the label stays and the comment follows it.
+# Another chart merged into the environment branch leaves base.sha behind; the pull request is still checked, against the branch, and keeps its label.
+stale_base="$(jq -r '.[] | select(.number == 101) | .base.sha' "$state/pulls.json")"
 hydrate environments/dev environments/dev "$(git rev-parse main)" dev infrastructure/other
-open_pull 101 "$pull" dev
+[[ "$(git rev-parse environments/dev)" != "$stale_base" ]]
 run_labeller "$c7"
 expect_labelled 101
-expect_comment 101 "Base: \`$(git rev-parse environments/dev)\`"
-echo 'monorepo: a moved base is verified again and recorded'
+expect_comment 101 "Base: \`$stale_base\`"
+expect_log "#101 carries the update from ${c7:0:7}"
+echo 'monorepo: a pull request whose environment branch moved is verified again, while base.sha stays behind'
 
 # An older version's pull request is superseded, a newer one left alone.
 hydrate hydration-pull-request/dev-demo-0.9.x environments/dev "$c0" dev infrastructure/demo
@@ -477,16 +480,15 @@ git worktree add --quiet "$fixture/branch" environments/dev
 printf 'environment notes\n' > "$fixture/branch/README.md"
 (cd "$fixture/branch" && commit 'Advance the environment without changing the chart' > /dev/null)
 git worktree remove --force "$fixture/branch"
-open_pull 802 hydration-pull-request/dev-1.2.3 dev
 run_labeller "$c1"
 expect_labelled 802
-expect_comment 802 "Base: \`$(git rev-parse environments/dev)\`"
 expect_comment 802 "Source: \`$c2\` (#82"
+expect_log "#802 carries the update from ${c2:0:7}"
 update_pull 82 '.labels = []'
 run_labeller "$c2"
 expect_unlabelled 802
 expect_comment 802 '#82 is not eligible'
-echo 'revalidation: skipped newer PRs refresh their base and lose trust when their source becomes ineligible'
+echo 'revalidation: skipped newer PRs are checked again after their branch moved and lose trust when their source becomes ineligible'
 
 for earlier_change in chart-only values template other-chart; do
     new_repository "rebased-$earlier_change"
@@ -744,6 +746,50 @@ c4="$(renovate_update 44 infrastructure/demo 1.0.4)"
 run_labeller "$c4"
 expect_unlabelled 401
 echo 'ordering: the fallback to the recorded update still refuses a pull request that carries neither'
+
+# Hydration runs finish out of order: a run for an older commit leaves a pull request rendered from a newer update to that update's run, before any label records it.
+new_repository race
+CHARTS_ROOT=. DISCOVERY_DEPTH=3 BUNDLE_PATCHES=true LAYOUT=""
+chart infrastructure/demo demo release
+chart infrastructure/other other other
+c0="$(commit initial)"
+environment_branch
+hydrate environments/dev environments/dev "$c0" dev infrastructure/demo
+hydrate environments/dev environments/dev "$c0" dev infrastructure/other
+pull=hydration-pull-request/dev-demo-1.0.x
+c1="$(renovate_update 51 infrastructure/demo 1.0.1)"
+hydrate environments/dev environments/dev "$c1" dev infrastructure/demo
+printf 'setting: changed\n' > infrastructure/other/values.yaml
+c2="$(commit 'Change other')"
+c3="$(renovate_update 52 infrastructure/demo 1.0.2)"
+hydrate "$pull" environments/dev "$c3" dev infrastructure/demo
+open_pull 501 "$pull" dev
+run_labeller "$c2"
+expect_unlabelled 501
+[[ -z "$(comment_of 501)" ]] || { echo "#501 was judged by the run for ${c2:0:7}:" >&2; comment_of 501 >&2; exit 1; }
+expect_log "#501 was rendered from ${c3:0:7}, newer than ${c2:0:7}"
+run_labeller "$c3"
+expect_labelled 501
+expect_comment 501 "Source: \`$c3\` (#52"
+echo 'ordering: a run for an older commit leaves an unlabelled pull request rendered from a newer update alone'
+
+# The same for a labelled pull request whose update lies further back than a run looks: it is checked against its recorded source, which the newer render no longer is.
+for i in $(seq 1 21); do
+    printf 'setting: change-%s\n' "$i" > infrastructure/other/values.yaml
+    c4="$(commit "Change other $i")"
+done
+c5="$(renovate_update 53 infrastructure/demo 1.0.3)"
+hydrate "$pull" environments/dev "$c5" dev infrastructure/demo
+open_pull 501 "$pull" dev
+run_labeller "$c4"
+expect_labelled 501
+expect_comment 501 "Source: \`$c3\` (#52"
+expect_log "#501 was rendered from ${c5:0:7}, newer than ${c4:0:7}"
+run_labeller "$c5"
+expect_labelled 501
+expect_comment 501 "Source: \`$c5\` (#53"
+expect_comment 501 "Head: \`$(git rev-parse "$pull")\`"
+echo 'ordering: nor does it refuse a labelled one whose recorded update the newer render replaced'
 
 # An image update Renovate makes in a values file is labelled only with values-updates, and never with a manual label.
 new_repository values

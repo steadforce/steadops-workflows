@@ -10,9 +10,10 @@
 # A hydration pull request is only safe to merge unattended when it carries the
 # update and nothing else. The labeller renders the chart the way
 # helm-hydration.yaml does, before and with the update, and compares both with
-# the environment branch and the pull request. A trusted comment records the
-# source commit and the head and base the check saw; a gatekeeper merges only
-# while those still match.
+# the tip of the environment branch and the pull request. A trusted comment
+# records the source commit and the pull request's head and base.sha at the
+# check; a gatekeeper merges only while those still match. GitHub moves
+# base.sha only when the head is pushed, so it says nothing about the branch.
 #
 # Inputs
 # ------

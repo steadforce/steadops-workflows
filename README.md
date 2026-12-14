@@ -230,7 +230,8 @@ opened, which makes the workflow usable as a validation step on pull requests.
 
 Every hydration commit carries two trailers, `Hydrated-From: <commit>` (the commit it was rendered from) and
 `Chart-Version: <version>` (the exact version, patch included). The next run reads them from the newest commit that
-changed the chart's directory on the environment branch, and compares that with what it rendered:
+changed the chart's directory on the environment branch, from any line of its message, so a squash merge that
+appends `Co-authored-by` after a blank line still counts, and compares that with what it rendered:
 
 | Cause | When | Title |
 |---|---|---|
@@ -507,16 +508,20 @@ requests with that label; the labeller itself never merges and never accesses a 
    of `manual-update-labels`.
 2. For the newest such update of each chart, finds the open hydration pull requests of the chart by their branch,
    `hydration-pull-request/<environment>[-<chart>]-<version>`. An older version's pull request is superseded and
-   loses the label; a newer one is left alone.
+   loses the label; a newer one is left alone. So is one the hydration already rendered from a commit newer than the
+   run's own, as its head's `Hydrated-From` records: runs finish out of order, and the run for that commit checks it.
 3. Renders the chart with the hydration workflow's own invocation and post-processing, at the update and before it,
-   and compares the renders with the pull request and its environment branch, ignoring only YAML formatting and
-   key order. Walking back up to 100 commits, Renovate updates of the same chart (at most 10) and commits that leave
+   and compares the renders with the pull request and the tip of its environment branch, ignoring only YAML
+   formatting and key order. GitHub moves a pull request's `base.sha` only when its head is pushed, so that is
+   recorded for the gatekeepers but not compared with. Walking back up to 100 commits, Renovate updates of the same chart (at most 10) and commits that leave
    its render for the environment unchanged extend the run; any other commit ends it. A commit that changes nothing
    the render reads, the chart, its `file://` dependencies recursively and its value files, is not rendered at all.
 4. Labels a pull request that holds, with a comment recording the source commit, head and base; refuses one that
    does not, says why and hands it back from the gatekeepers. A render that fails three times, or no deployed state
    within 100 commits, leaves the pull request as it is until the next run.
-5. Checks every other labelled pull request again against its recorded source, which records a moved base.
+5. Checks every other labelled pull request again against its recorded source, and so against an environment
+   branch that moved since. One rendered from a commit newer than both the run and that source waits for the newer
+   run as well.
 
 ## zizmor GitHub Actions Audit Workflow
 

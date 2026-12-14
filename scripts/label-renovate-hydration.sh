@@ -530,10 +530,31 @@ renovate_chart_dir() {
     printf '%s\n' "$directory"
 }
 
+# The commit a hydration commit $1 was rendered from; read from any line, since a squash merge puts Co-authored-by after a blank line and so out of the trailers.
+hydrated_from() {
+    git log -1 --format=%B "$1" | sed -n 's/^Hydrated-From: \([0-9a-f]\{40\}\)[[:space:]]*$/\1/p' | tail -1
+}
+# Whether pull request $1 (JSON) was rendered from a commit of the source branch that RUN_SOURCE does not contain, set as RENDERED_FROM; the run for that commit checks it.
+rendered_later() {
+    local pr head
+    RENDERED_FROM=""
+    pr="$(jq -r .number <<< "$1")"
+    head="$(jq -r .head.sha <<< "$1")"
+    git fetch --quiet origin "+refs/pull/$pr/head:refs/remotes/steadops-pr/$pr" || return 1
+    [[ "$(git rev-parse "refs/remotes/steadops-pr/$pr")" == "$head" ]] || return 1
+    RENDERED_FROM="$(hydrated_from "$head")"
+    [[ -n "$RENDERED_FROM" ]] || return 1
+    # A commit merged after the checkout is fetched; one that is not on the source branch tells nothing about the order of runs.
+    git cat-file -e "$RENDERED_FROM^{commit}" 2> /dev/null \
+        || git fetch --quiet origin "+refs/heads/$SOURCE_BRANCH:refs/remotes/origin/$SOURCE_BRANCH" || return 1
+    git merge-base --is-ancestor "$RENDERED_FROM" "origin/$SOURCE_BRANCH" 2> /dev/null || return 1
+    ! git merge-base --is-ancestor "$RENDERED_FROM" "$RUN_SOURCE"
+}
+
 # Whether pull request $1 is exactly the update merged as $2 of chart $3, or a run of Renovate updates ending in it.
 # 0 it is (HOLDS_HEAD, HOLDS_BASE, HOLDS_EARLIER); 1 it is not (HOLDS_REASON); 2 it could not be checked.
 holds() {
-    local pr="$1" source="$2" chart_dir="$3" pull environment directory path entry count=0 after deployed proposed merged before at link link_pr update_tip="$2" matched="" ended="" stopped="" scanned=0
+    local pr="$1" source="$2" chart_dir="$3" pull environment directory tip path entry count=0 after deployed proposed merged before at link link_pr update_tip="$2" matched="" ended="" stopped="" scanned=0
     local -a earlier=()
     HOLDS_HEAD="" HOLDS_BASE="" HOLDS_EARLIER="" HOLDS_REASON=""
     pull="$(gh api "repos/$repo/pulls/$pr")" || return 2
@@ -551,8 +572,13 @@ holds() {
     HOLDS_HEAD="$(jq -r .head.sha <<< "$pull")"
     HOLDS_BASE="$(jq -r .base.sha <<< "$pull")"
     git fetch --quiet origin "+refs/heads/$ENVIRONMENT_PREFIX$environment:refs/remotes/steadops-base/$pr" "+refs/pull/$pr/head:refs/remotes/steadops-pr/$pr" || return 2
-    [[ "$(git rev-parse "refs/remotes/steadops-base/$pr")" == "$HOLDS_BASE" && "$(git rev-parse "refs/remotes/steadops-pr/$pr")" == "$HOLDS_HEAD" ]] || return 2
-    git diff --no-ext-diff --no-textconv --no-renames --name-only -z "$HOLDS_BASE...$HOLDS_HEAD" -- > "$work/paths-$pr" || return 2
+    # GitHub moves base.sha only when the head is pushed, so it is recorded but not checked against: a merge goes into the branch's tip.
+    tip="$(git rev-parse "refs/remotes/steadops-base/$pr")" || return 2
+    if [[ "$(git rev-parse "refs/remotes/steadops-pr/$pr")" != "$HOLDS_HEAD" ]]; then
+        HOLDS_REASON="its head moved while it was checked"
+        return 2
+    fi
+    git diff --no-ext-diff --no-textconv --no-renames --name-only -z "$tip...$HOLDS_HEAD" -- > "$work/paths-$pr" || return 2
     while IFS= read -r -d '' path; do
         if [[ "$path" != "$directory/"* ]]; then
             HOLDS_REASON="it changes files outside \`$directory\`"
@@ -568,11 +594,11 @@ holds() {
         HOLDS_REASON="it has no changed files"
         return 1
     fi
-    if ! merged="$(git merge-tree --write-tree "$HOLDS_BASE" "$HOLDS_HEAD")"; then
+    if ! merged="$(git merge-tree --write-tree "$tip" "$HOLDS_HEAD")"; then
         HOLDS_REASON="its merge into the checked base has conflicts or cannot be verified"
         return 1
     fi
-    git diff --no-ext-diff --no-textconv --no-renames --name-only -z "$HOLDS_BASE" "$merged" -- > "$work/merge-paths-$pr" || return 2
+    git diff --no-ext-diff --no-textconv --no-renames --name-only -z "$tip" "$merged" -- > "$work/merge-paths-$pr" || return 2
     while IFS= read -r -d '' path; do
         if [[ "$path" != "$directory/"* ]]; then
             HOLDS_REASON="its merge changes files outside \`$directory\`"
@@ -585,7 +611,7 @@ holds() {
         HOLDS_REASON="its manifests contain $entry, which the labeller does not accept"
         return 1
     fi
-    entry="$(unsupported_entry "$HOLDS_BASE" "$directory")" || return 2
+    entry="$(unsupported_entry "$tip" "$directory")" || return 2
     if [[ -n "$entry" ]]; then
         HOLDS_REASON="\`$ENVIRONMENT_PREFIX$environment\` contains $entry, which the labeller does not accept"
         return 1
@@ -646,7 +672,14 @@ holds() {
         HOLDS_REASON="it differs from the chart rendered with the update, in $(differing_files "$after" "$proposed"): a later commit changed the chart as well"
         return 1
     fi
-    [[ "$(gh api "repos/$repo/pulls/$pr" --jq '[.head.sha, .base.sha] | join(" ")')" == "$HOLDS_HEAD $HOLDS_BASE" ]] || return 2
+    if [[ "$(gh api "repos/$repo/pulls/$pr" --jq '[.head.sha, .base.sha] | join(" ")')" != "$HOLDS_HEAD $HOLDS_BASE" ]]; then
+        HOLDS_REASON="it moved while it was checked"
+        return 2
+    fi
+    if [[ "$(git ls-remote origin "refs/heads/$ENVIRONMENT_PREFIX$environment" | cut -f1)" != "$tip" ]]; then
+        HOLDS_REASON="\`$ENVIRONMENT_PREFIX$environment\` moved while it was checked"
+        return 2
+    fi
     HOLDS_EARLIER="${earlier[*]}"
 }
 
@@ -742,6 +775,12 @@ label_update() {
             echo "#$pr carries the update from ${recorded:0:7}, newer than ${commit:0:7}; checked against that one"
             continue
         fi
+        # Without such a label, a pull request the hydration already rendered from a newer commit waits for that commit's run.
+        if rendered_later "$pull"; then
+            handled[$pr]=1
+            echo "#$pr was rendered from ${RENDERED_FROM:0:7}, newer than ${RUN_SOURCE:0:7}; left to the run for that commit"
+            continue
+        fi
         handled[$pr]=1
         [[ -z "$recorded" ]] || git merge-base --is-ancestor "$recorded" "$commit" 2> /dev/null || recorded=""
         verify "$pr" "$labelled" "$commit" "$candidate" "$chart_dir" "$recorded" || return 1
@@ -784,6 +823,7 @@ main() {
     local pull pr source candidate chart_dir commit labelled
     local -A seen=()
     declare -gA handled=()
+    RUN_SOURCE="$1"
     gh label create "$LABEL" --repo "$repo" --force --color 0e8a16 --description 'Verified Renovate hydration; cluster gatekeepers may merge' > /dev/null
     open="$(api_list "repos/$repo/pulls?state=open&per_page=100" | jq -c --arg environment "$ENVIRONMENT_PREFIX" --arg branch "$BRANCH_PREFIX" \
         '[.[] | select((.base.ref | startswith($environment)) and (.head.ref | startswith($branch)))]')" || return 1
@@ -811,6 +851,11 @@ main() {
         source="$(source_of "$pr")" || return 1
         if [[ -z "$source" ]] || ! git cat-file -e "$source^{commit}" 2> /dev/null; then
             refuse "$pr" true "it carries no source commit of the labeller" || return 1
+            continue
+        fi
+        # Rendered from a commit this run does not contain and its recorded source neither: the newer run checks it, against what it carries now.
+        if rendered_later "$pull" && ! git merge-base --is-ancestor "$RENDERED_FROM" "$source" 2> /dev/null; then
+            echo "#$pr was rendered from ${RENDERED_FROM:0:7}, newer than ${RUN_SOURCE:0:7}; left to the run for that commit"
             continue
         fi
         candidate="$(merged_pull_request "$source")" || return 1
