@@ -108,7 +108,7 @@ hydrate() {
     [[ -d "$tree" ]] || git worktree add --quiet --detach "$tree" "$source"
     (cd "$tree" && render_tree "$chart_dir" "$environment" "$output")
     git worktree add --quiet -B "$branch" "$fixture/branch" "$from"
-    (cd "$fixture/branch" && rm -rf "$directory" && mkdir -p "$directory" && mv "$output"/* "$directory/" && commit "Hydrate $chart_dir at ${source:0:7}" > /dev/null)
+    (cd "$fixture/branch" && rm -rf "$directory" && mkdir -p "$directory" && mv "$output"/* "$directory/" && commit "Hydrate $chart_dir at ${source:0:7}"$'\n\n'"Hydrated-From: $source" > /dev/null)
     git worktree remove --force "$fixture/branch"
 }
 # Opens or updates a hydration pull request whose head is a branch.
@@ -255,13 +255,14 @@ run_labeller "$c7"
 expect_labelled 101
 echo 'monorepo: export-ignore cannot hide an extra resource from verification'
 
-# Another chart merged into the environment branch moves the base; the label stays and the comment follows it.
+# Another chart merged into the environment branch moves the base, while GitHub keeps base.sha where the head was pushed; the label stays and the comment follows the branch.
+stale_base="$(jq -r '.[] | select(.number == 101) | .base.sha' "$state/pulls.json")"
 hydrate environments/dev environments/dev "$(git rev-parse main)" dev infrastructure/other
-open_pull 101 "$pull" dev
+[[ "$(git rev-parse environments/dev)" != "$stale_base" ]]
 run_labeller "$c7"
 expect_labelled 101
 expect_comment 101 "Base: \`$(git rev-parse environments/dev)\`"
-echo 'monorepo: a moved base is verified again and recorded'
+echo 'monorepo: a moved base is verified again and recorded, although base.sha stays behind'
 
 # An older version's pull request is superseded, a newer one left alone.
 hydrate hydration-pull-request/dev-demo-0.9.x environments/dev "$c0" dev infrastructure/demo
@@ -744,6 +745,32 @@ c4="$(renovate_update 44 infrastructure/demo 1.0.4)"
 run_labeller "$c4"
 expect_unlabelled 401
 echo 'ordering: the fallback to the recorded update still refuses a pull request that carries neither'
+
+# Hydration runs finish out of order: a run for an older commit leaves a pull request rendered from a newer update to that update's run, before any label records it.
+new_repository race
+CHARTS_ROOT=. DISCOVERY_DEPTH=3 BUNDLE_PATCHES=true LAYOUT=""
+chart infrastructure/demo demo release
+chart infrastructure/other other other
+c0="$(commit initial)"
+environment_branch
+hydrate environments/dev environments/dev "$c0" dev infrastructure/demo
+hydrate environments/dev environments/dev "$c0" dev infrastructure/other
+pull=hydration-pull-request/dev-demo-1.0.x
+c1="$(renovate_update 51 infrastructure/demo 1.0.1)"
+hydrate environments/dev environments/dev "$c1" dev infrastructure/demo
+printf 'setting: changed\n' > infrastructure/other/values.yaml
+c2="$(commit 'Change other')"
+c3="$(renovate_update 52 infrastructure/demo 1.0.2)"
+hydrate "$pull" environments/dev "$c3" dev infrastructure/demo
+open_pull 501 "$pull" dev
+run_labeller "$c2"
+expect_unlabelled 501
+[[ -z "$(comment_of 501)" ]] || { echo "#501 was judged by the run for ${c2:0:7}:" >&2; comment_of 501 >&2; exit 1; }
+grep -q "#501 was rendered from ${c3:0:7}, newer than ${c2:0:7}" "$fixture/log"
+run_labeller "$c3"
+expect_labelled 501
+expect_comment 501 "Source: \`$c3\` (#52"
+echo 'ordering: a run for an older commit leaves an unlabelled pull request rendered from a newer update alone'
 
 # An image update Renovate makes in a values file is labelled only with values-updates, and never with a manual label.
 new_repository values
