@@ -96,8 +96,9 @@ leave `sha` empty, so the shared workflow checks the latest source-branch commit
 The schedule is not optional. The gatekeepers merge a pull request only while its
 head and base match the labeller's comment, and the environment branches carry no
 workflows, so nothing else notices when merging one chart's pull request moves the
-base of all the others. Each scheduled run checks the labelled pull requests again
-and records the new base. For private shared-repo access, pass the optional
+base of all the others. Each scheduled run checks the labelled pull requests again,
+against the tip of their environment branch: the base in the comment is the pull
+request's `base.sha`, which GitHub moves only when the head is pushed. For private shared-repo access, pass the optional
 `workflows-read-token` secret with read-only access.
 
 A monorepo passes its own discovery, for example `charts-root: .` and
@@ -170,9 +171,10 @@ hydration goldens byte for byte.
   label, its gatekeeper comments say so and `gatekeeper-blocked` is removed.
 
 Hydration runs can finish out of order. A run for an older commit leaves a pull
-request labelled for a newer update to the check against that update, and a pull
-request whose newer update is not hydrated yet keeps its label while the update it
-was labelled for still holds.
+request labelled for a newer update to the check against that update, one the
+hydration already rendered from a newer commit (the `Hydrated-From` of its head) to
+the run for that commit, and a pull request whose newer update is not hydrated yet
+keeps its label while the update it was labelled for still holds.
 
 Render input paths are resolved one component at a time against the commit's tree,
 as the filesystem would; a symlink anywhere on the way, also behind a `..`, leaves

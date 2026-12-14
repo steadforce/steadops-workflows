@@ -511,14 +511,17 @@ requests with that label; the labeller itself never merges and never accesses a 
    loses the label; a newer one is left alone. So is one the hydration already rendered from a commit newer than the
    run's own, as its head's `Hydrated-From` records: runs finish out of order, and the run for that commit checks it.
 3. Renders the chart with the hydration workflow's own invocation and post-processing, at the update and before it,
-   and compares the renders with the pull request and the tip of its environment branch (GitHub's `base.sha` stays
-   where the head was last pushed), ignoring only YAML formatting and key order. Walking back up to 100 commits, Renovate updates of the same chart (at most 10) and commits that leave
+   and compares the renders with the pull request and the tip of its environment branch, ignoring only YAML
+   formatting and key order. GitHub moves a pull request's `base.sha` only when its head is pushed, so that is
+   recorded for the gatekeepers but not compared with. Walking back up to 100 commits, Renovate updates of the same chart (at most 10) and commits that leave
    its render for the environment unchanged extend the run; any other commit ends it. A commit that changes nothing
    the render reads, the chart, its `file://` dependencies recursively and its value files, is not rendered at all.
 4. Labels a pull request that holds, with a comment recording the source commit, head and base; refuses one that
    does not, says why and hands it back from the gatekeepers. A render that fails three times, or no deployed state
    within 100 commits, leaves the pull request as it is until the next run.
-5. Checks every other labelled pull request again against its recorded source, which records a moved base.
+5. Checks every other labelled pull request again against its recorded source, and so against an environment
+   branch that moved since. One rendered from a commit newer than both the run and that source waits for the newer
+   run as well.
 
 ## zizmor GitHub Actions Audit Workflow
 
